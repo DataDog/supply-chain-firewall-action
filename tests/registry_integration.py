@@ -24,6 +24,27 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 SAT = "ddsat_fixture_not_a_real_credential"
 BASE = "/api/v2/scfw/registry"
+RUNNER_NAME = "scfw-fixture-runner"
+GITHUB_SERVER_URL = "https://github.com"
+GITHUB_REPOSITORY = "DataDog/supply-chain-firewall-action"
+
+
+def decode_report_metadata(x_scfw, user_agent):
+    encoded = None
+    max_bytes = 16384
+    if x_scfw:
+        encoded = x_scfw
+    elif user_agent:
+        for field in user_agent.split():
+            if field.startswith("scfw/"):
+                encoded = field.removeprefix("scfw/")
+                max_bytes = 4096
+                break
+    if not encoded or len(encoded) > max_bytes or "\r" in encoded or "\n" in encoded:
+        return None
+    raw = base64.b64decode(encoded.encode("ascii"), validate=True)
+    assert base64.b64encode(raw).decode("ascii") == encoded, f"Non-canonical Base64: {encoded}"
+    return json.loads(raw.decode("utf-8"))
 
 
 def artifacts():
@@ -86,7 +107,12 @@ def main(manager, version):
 
             def do_GET(self):
                 auth = self.headers.get("Authorization")
-                requests.append((self.path, auth))
+                x_scfw = self.headers.get("X-SCFW")
+                user_agent = self.headers.get("User-Agent")
+                requests.append((self.path, auth, x_scfw, user_agent))
+                for header_name, value in (("X-SCFW", x_scfw), ("User-Agent", user_agent)):
+                    if value and SAT in value:
+                        failures.append(f"Credential leaked in {header_name}")
                 if self.path.startswith("/public/"):
                     if auth:
                         failures.append("Credential sent to public artifact origin")
@@ -154,7 +180,9 @@ def main(manager, version):
                 'requires-python = ">=3.11"\ndependencies = ["scfw-fixture==1.0.0"]\n')
             env = {**os.environ, "INPUT_PACKAGE_MANAGER": manager, "INPUT_VERSION": version,
                    "INPUT_SAT": SAT, "INPUT_DD_SITE": origin, "RUNNER_TEMP": str(directory),
-                   "INPUT_WORKING_DIRECTORY": str(project)}
+                   "INPUT_WORKING_DIRECTORY": str(project), "RUNNER_NAME": RUNNER_NAME,
+                   "GITHUB_SERVER_URL": GITHUB_SERVER_URL, "GITHUB_REPOSITORY": GITHUB_REPOSITORY,
+                   "GITHUB_WORKSPACE": str(project)}
             for name in ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT"):
                 env[name] = str(directory / name)
                 Path(env[name]).touch()
@@ -178,12 +206,39 @@ def main(manager, version):
                 "uv": ["uv", "sync", "--no-cache"],
                 "poetry": ["poetry", "install", "--no-root", "--no-interaction"],
             }
+            installed_bin = Path(Path(env["GITHUB_PATH"]).read_text().splitlines()[-1]) / manager
+            expected_metadata = {
+                "hostname": RUNNER_NAME,
+                "cwd": str(project.resolve()),
+                "executable": str(installed_bin),
+                "repository_url": f"{GITHUB_SERVER_URL}/{GITHUB_REPOSITORY}",
+            }
+            expects_metadata = manager in ("npm", "pip") or (
+                manager == "pnpm" and (version == "latest" or int(version.split(".", 1)[0]) >= 11)
+            )
+
+            def assert_artifact_metadata():
+                artifact_requests = [
+                    req for req in requests
+                    if req[0].startswith(BASE) and req[0].endswith((".tgz", ".whl"))
+                ]
+                assert artifact_requests, requests
+                if expects_metadata:
+                    for path, _, x_scfw, user_agent in artifact_requests:
+                        decoded = decode_report_metadata(x_scfw, user_agent)
+                        assert decoded == expected_metadata, (
+                            f"Unexpected report metadata on {path}: got {decoded!r}, "
+                            f"want {expected_metadata!r} (X-SCFW={x_scfw!r}, User-Agent={user_agent!r})"
+                        )
+
             result = subprocess.run(commands[manager], env=env, cwd=project, text=True, capture_output=True, timeout=180)
             if result.returncode:
                 raise AssertionError(f"Client install failed:\n{result.stdout}\n{result.stderr}".replace(SAT, "[redacted]"))
-            assert any(path.startswith("/public/") for path, _ in requests), requests
+            assert any(path.startswith("/public/") for path, *_ in requests), requests
+            assert_artifact_metadata()
             assert not failures, failures
-            print(f"PASS: {manager} {version} authenticated at the gate and followed the public redirect without credentials")
+            meta_note = " with valid CI report metadata" if expects_metadata else ""
+            print(f"PASS: {manager} {version} authenticated at the gate{meta_note} and followed the public redirect without credentials")
 
             # A fresh project/cache prevents an already installed artifact bypassing the gate.
             block = True
@@ -204,8 +259,9 @@ def main(manager, version):
                 command.extend(["--force-reinstall"])
             result = subprocess.run(command, env=blocked_env, cwd=blocked_project, text=True, capture_output=True, timeout=180)
             assert result.returncode != 0, "Client succeeded after a BLOCK verdict"
-            assert any(path.endswith((".tgz", ".whl")) for path, _ in requests), requests
-            assert not any(path.startswith("/public/") for path, _ in requests), requests
+            assert_artifact_metadata()
+            assert not any(path.startswith("/public/") for path, *_ in requests), requests
+            assert not failures, failures
             print(f"PASS: {manager} {version} failed installation after the gate blocked the artifact")
         finally:
             for endpoint in (server, public_server):

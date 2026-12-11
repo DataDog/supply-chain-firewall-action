@@ -1,5 +1,6 @@
 """Install and configure a registry client independently of the SCFW CLI action."""
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import unicodedata
 from urllib.parse import quote, urlsplit
 
 
@@ -25,6 +27,13 @@ PYTHON_VERSION = re.compile(
     r"(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?",
     re.IGNORECASE | re.ASCII,
 )
+MAX_METADATA_PAYLOAD_BYTES = 4096
+MAX_METADATA_FIELD_BYTES = {
+    "hostname": 255,
+    "cwd": 2048,
+    "executable": 2048,
+    "repository_url": 2048 + len("https://.git"),
+}
 
 
 def mask(value):
@@ -52,6 +61,69 @@ def registry_origin(site):
     if parsed.port is not None and not 1 <= parsed.port <= 65535:
         raise ValueError("dd_site has an invalid port")
     return f"https://{parsed.netloc.lower()}"
+
+
+def _valid_metadata_value(value, max_bytes):
+    if not value or not value.strip():
+        return ""
+    if any(unicodedata.category(char) == "Cc" for char in value):
+        return ""
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeEncodeError:
+        return ""
+    if len(encoded) > max_bytes:
+        return ""
+    return value
+
+
+def _repository_url(env):
+    server = env.get("GITHUB_SERVER_URL", "").strip()
+    repository = env.get("GITHUB_REPOSITORY", "").strip()
+    if not server or not repository:
+        return ""
+    if any(char.isspace() for char in server) or any(char.isspace() for char in repository):
+        return ""
+    parsed = urlsplit(server)
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or parsed.query or parsed.fragment or "\\" in parsed.path
+            or any(part in (".", "..") for part in parsed.path.split("/"))):
+        return ""
+    repo_path = repository.strip("/")
+    segments = repo_path.split("/")
+    if (not repo_path or any(part in ("", ".", "..") for part in segments)
+            or any(char in repo_path for char in "\\?#")):
+        return ""
+    return _valid_metadata_value(
+        f"{server.rstrip('/')}/{repo_path}",
+        MAX_METADATA_FIELD_BYTES["repository_url"],
+    )
+
+
+def report_metadata_token(project, executable, env):
+    # Matches scfw-registry's report_metadata.go packed User-Agent contract.
+    candidates = (
+        ("hostname", _valid_metadata_value(env.get("RUNNER_NAME", "").strip(),
+                                           MAX_METADATA_FIELD_BYTES["hostname"])),
+        ("repository_url", _repository_url(env)),
+        ("executable", _valid_metadata_value(str(executable),
+                                             MAX_METADATA_FIELD_BYTES["executable"])),
+        ("cwd", _valid_metadata_value(str(project), MAX_METADATA_FIELD_BYTES["cwd"])),
+    )
+    metadata = {}
+    encoded = ""
+    for key, value in candidates:
+        if not value:
+            continue
+        candidate = {**metadata, key: value}
+        payload = base64.b64encode(
+            json.dumps(candidate, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).decode("ascii")
+        if len(payload) <= MAX_METADATA_PAYLOAD_BYTES:
+            metadata = candidate
+            encoded = payload
+    return f"scfw/{encoded}" if encoded else ""
 
 
 def bootstrap_environment():
@@ -103,10 +175,11 @@ def install(manager, version, directory, env):
     return bin_directory, installed
 
 
-def configure(manager, origin, sat, directory, project, executable, env):
+def configure(manager, origin, sat, directory, project, executable, env, version=None):
     base = f"{origin}/api/v2/scfw/registry"
     npm_url = f"{base}/npm/"
     python_url = f"{base}/pypi-proxy/simple/"
+    metadata = report_metadata_token(project, executable, env)
     values = {}
     if manager in JS_MANAGERS:
         config = directory / "npmrc"
@@ -115,6 +188,14 @@ def configure(manager, origin, sat, directory, project, executable, env):
         config.chmod(0o600)
         values.update(SCFW_REGISTRY_SAT=sat, NPM_CONFIG_USERCONFIG=str(config),
                       NPM_CONFIG_REGISTRY=npm_url)
+        if manager == "npm" and metadata:
+            values["NPM_CONFIG_USER_AGENT"] = (
+                f"npm/{{npm-version}} node/{{node-version}} {{platform}} {{arch}} "
+                f"workspaces/{{workspaces}} {{ci}} {metadata}"
+            )
+        elif manager == "pnpm" and metadata:
+            client = f"pnpm/{version}" if version and not any(c.isspace() for c in version) else "pnpm"
+            values["PNPM_CONFIG_USER_AGENT"] = f"{client} {metadata}"
         if manager == "yarn":
             # Yarn Berry needs its own per-registry map. Keep existing project settings.
             child_env = {**env, **values, "YARN_IGNORE_PATH": "1"}
@@ -136,6 +217,10 @@ def configure(manager, origin, sat, directory, project, executable, env):
     if manager == "pip":
         values.update(PIP_INDEX_URL=authenticated_url, PIP_EXTRA_INDEX_URL="",
                       PIP_CONFIG_FILE=os.devnull)
+        if metadata:
+            # Surround with non-whitespace markers so pip's JSON User-Agent keeps
+            # scfw/<base64> as a standalone whitespace-delimited token.
+            values["PIP_USER_AGENT_USER_DATA"] = f"scfw {metadata} scfw"
     elif manager == "uv":
         values.update(UV_DEFAULT_INDEX=authenticated_url, UV_INDEX_URL=authenticated_url,
                       UV_EXTRA_INDEX_URL="", UV_INDEX="")
@@ -180,7 +265,7 @@ def main():
     env = bootstrap_environment()
     bin_directory, installed = install(manager, version, directory, env)
     values, url = configure(manager, origin, sat, directory, project,
-                            bin_directory / manager, env)
+                            bin_directory / manager, env, version=installed)
     append_values(os.environ["GITHUB_ENV"], values)
     with Path(os.environ["GITHUB_PATH"]).open("a") as stream:
         stream.write(f"{bin_directory}\n")

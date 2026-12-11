@@ -53,11 +53,11 @@ live Datadog ingress. Use a site on which the registry backend is available.
 
 | Client | Installation and configuration | Subsequent step |
 | --- | --- | --- |
-| npm | Installs `npm` into a private prefix; temporary user npmrc with a path-scoped Bearer token. | `npm ci` |
-| pnpm | Installs `pnpm` into a private prefix; same path-scoped npmrc. | `pnpm install --frozen-lockfile` |
+| npm | Installs `npm` into a private prefix; temporary user npmrc with a path-scoped Bearer token and `NPM_CONFIG_USER_AGENT` with CI report metadata. | `npm ci` |
+| pnpm | Installs `pnpm` into a private prefix; same path-scoped npmrc and `PNPM_CONFIG_USER_AGENT` with CI report metadata (used by pnpm 11+). | `pnpm install --frozen-lockfile` |
 | Yarn Berry | Installs `@yarnpkg/cli-dist`; sets `npmRegistryServer` and a path-scoped `npmRegistries` entry in the project's `.yarnrc.yml`, preserving unrelated settings. | `yarn install --immutable` |
 | Bun | Installs the official `bun` npm distribution; uses the temporary npmrc. | `bun install --frozen-lockfile` |
-| pip | Installs pip into a private virtual environment; exports an authenticated `PIP_INDEX_URL`, disables existing pip config files, and clears inherited extra-index settings. The environment's Python and pip are on `PATH`. | `pip install -r requirements.txt` |
+| pip | Installs pip into a private virtual environment; exports an authenticated `PIP_INDEX_URL`, `PIP_USER_AGENT_USER_DATA` with CI report metadata, disables existing pip config files, and clears inherited extra-index settings. The environment's Python and pip are on `PATH`. | `pip install -r requirements.txt` |
 | uv | Installs uv into a private tool environment; exports authenticated `UV_DEFAULT_INDEX` and `UV_INDEX_URL`, clearing inherited extra-index settings. | `uv sync --locked` |
 | Poetry | Installs Poetry into a private tool environment; adds/updates a primary `scfw` source in `pyproject.toml` and exports separate HTTP Basic credentials. Requires an existing `pyproject.toml`. | `poetry install` |
 
@@ -94,6 +94,25 @@ For pip, a later `python -m venv .venv` retains registry environment settings;
 `.venv/bin/python -m pip install ...` therefore uses the proxy too. For uv's pip
 interface, first create the project environment with `uv venv`, then run
 `uv pip install ...`.
+
+### CI report metadata
+
+The action derives CI context from GitHub Actions environment variables and the
+resolved `working-directory`:
+
+- `hostname` from `RUNNER_NAME`
+- `cwd` from the resolved `working-directory` (the checkout workspace by default)
+- `executable` from the installed package manager path
+- `repository_url` from `GITHUB_SERVER_URL` and `GITHUB_REPOSITORY`
+
+These fields are encoded as a standard Base64 UTF-8 JSON object in a
+`scfw/<base64>` `User-Agent` token (omitting missing, invalid, or oversized
+fields, and never including credentials). `npm`, `pnpm` (v11+), and `pip`
+transmit this metadata natively. `Yarn Berry`, `Bun`, `uv`, `Poetry`, and older
+`pnpm` releases do not natively expose a `User-Agent` or custom header setting
+and currently rely on the SAT service account name for report attribution.
+Because HTTP clients also send `User-Agent` when following artifact redirects,
+the token contains non-secret CI context only.
 
 ### Multiple jobs
 
@@ -134,8 +153,10 @@ Python URLs containing credentials are masked as well. Do not print client
 configuration or cache GitHub environment files.
 
 Tests use a local HTTPS registry and a fake SAT to check real client downloads,
-Bearer/Basic authentication, allowed redirects without credential forwarding,
-and failed installations for blocked artifacts. These fixtures do not establish
-live Datadog authentication, SCA authorization, deployment readiness, or report
-delivery. Registry reports attribute requests to the SAT owner and observe an
-ALLOW decision; they do not confirm installation completion or identify a CI run.
+Bearer/Basic authentication, CI report metadata delivery, allowed redirects
+without credential forwarding, and failed installations for blocked artifacts.
+These fixtures do not establish live Datadog authentication, SCA authorization,
+deployment readiness, or report delivery. Registry reports attribute requests to
+the SAT owner (with runner, workspace, executable, and repository metadata when
+sent by the client) and observe an ALLOW or BLOCK decision; they do not confirm
+installation completion.
