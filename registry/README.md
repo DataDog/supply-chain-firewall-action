@@ -32,7 +32,7 @@ jobs:
 | `package-manager` | One of `npm`, `pnpm`, `yarn`, `bun`, `pip`, `uv`, `poetry`. | Required |
 | `sat` | Datadog service account token, passed as a GitHub Actions secret. API/application keys are not accepted by the registry. | Required |
 | `dd_site` | Application hostname serving the registry, such as `app.datadoghq.com` or `app.datadoghq.eu`. An `https://` prefix is accepted. Paths and URL credentials are rejected. | `app.datadoghq.com` |
-| `version` | Package-manager version, or `latest`. Unprefixed explicit versions are supported. `yarn` installs Yarn Berry; Yarn Classic versions are rejected. | `latest` |
+| `version` | Package-manager version, or `latest`. Python clients (`pip`, `uv`, `poetry`) accept PEP 440 versions, including two-component releases such as `25.1`. JavaScript clients require three-component versions. `yarn` installs Yarn Berry; Yarn Classic versions are rejected. | `latest` |
 | `node-version` | Node.js runtime installed for JavaScript clients. | `24` |
 | `python-version` | Python runtime used for setup and Python clients; requires Python 3.11 or later. | `3.12` |
 | `working-directory` | Existing project directory, relative to the workspace. Yarn Berry and Poetry write native source settings here. | `.` |

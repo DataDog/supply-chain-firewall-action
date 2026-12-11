@@ -90,7 +90,7 @@ class RegistryTests(unittest.TestCase):
         for manager, version, package in (
             ("npm", "latest", "npm@latest"), ("pnpm", "10.0.0", "pnpm@10.0.0"),
             ("yarn", "4.9.2", "@yarnpkg/cli-dist@4.9.2"),
-            ("bun", "latest", "bun@latest"), ("pip", "25.1.1", "pip==25.1.1"),
+            ("bun", "latest", "bun@latest"), ("pip", "25.1", "pip==25.1"),
             ("uv", "latest", "uv"), ("poetry", "latest", "poetry"),
         ):
             with self.subTest(manager=manager, version=version):
@@ -101,6 +101,40 @@ class RegistryTests(unittest.TestCase):
                 self.assertEqual(commands[-1], [str(binary_path / manager), "--version"])
                 if manager in setup.JS_MANAGERS:
                     self.assertEqual("--ignore-scripts" in commands[0], manager not in ("bun", "pnpm"))
+
+    def test_python_versions_reach_installer_unchanged(self):
+        (self.project / "pyproject.toml").write_text('[project]\nname = "fixture-project"\n')
+        for manager in ("pip", "uv", "poetry"):
+            for version in ("latest", "25.1", "26.1", "1", "1.2.3.4", "2!1.2",
+                            "1.2rc1", "1.2.post1", "1.2.dev1", "1.2+local.1",
+                            "v1.2", "1.2-rc.1", "1.2_rev2"):
+                with self.subTest(manager=manager, version=version):
+                    with patch.dict(os.environ, INPUT_PACKAGE_MANAGER=manager, INPUT_VERSION=version):
+                        with patch.object(setup, "install", side_effect=RuntimeError("installer reached")) as install:
+                            with self.assertRaisesRegex(RuntimeError, "installer reached"):
+                                setup.main()
+                            self.assertEqual(install.call_args.args[:2], (manager, version))
+
+    def test_invalid_python_versions_are_rejected_before_installation(self):
+        for manager in ("pip", "uv", "poetry"):
+            for version in ("", "1..2", "1.2.invalid", ">=25.1", "25.*", "25.1,!=25.1.1",
+                            "25.1 --extra-index-url=https://example.com", "25.1\nINJECT=1",
+                            "25.1 @ https://example.com", "25.1+"):
+                with self.subTest(manager=manager, version=version):
+                    with patch.dict(os.environ, INPUT_PACKAGE_MANAGER=manager, INPUT_VERSION=version):
+                        with patch.object(setup, "install") as install, self.assertRaises(ValueError):
+                            setup.main()
+                        install.assert_not_called()
+        for name in ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT"):
+            self.assertEqual(Path(self.env[name]).read_text(), "")
+
+    def test_two_component_javascript_versions_are_still_rejected(self):
+        for manager in ("npm", "pnpm", "yarn", "bun"):
+            with self.subTest(manager=manager):
+                with patch.dict(os.environ, INPUT_PACKAGE_MANAGER=manager, INPUT_VERSION="25.1"):
+                    with patch.object(setup, "install") as install, self.assertRaises(ValueError):
+                        setup.main()
+                    install.assert_not_called()
 
     def test_yarn_classic_is_rejected_before_installation(self):
         for version in ("0.27.5", "1.22.22"):

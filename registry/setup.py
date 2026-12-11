@@ -14,6 +14,17 @@ from urllib.parse import quote, urlsplit
 
 MANAGERS = {"npm", "pnpm", "yarn", "bun", "pip", "uv", "poetry"}
 JS_MANAGERS = {"npm", "pnpm", "yarn", "bun"}
+JS_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+.]?[A-Za-z0-9.-]+)?")
+# PEP 440 version syntax, including the normalization forms accepted by pip:
+# https://packaging.python.org/en/latest/specifications/version-specifiers/#appendix-parsing-version-strings-with-regular-expressions
+PYTHON_VERSION = re.compile(
+    r"v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*"
+    r"(?:[-_.]?(?:a|b|c|rc|alpha|beta|pre|preview)[-_.]?[0-9]*)?"
+    r"(?:-[0-9]+|[-_.]?(?:post|rev|r)[-_.]?[0-9]*)?"
+    r"(?:[-_.]?dev[-_.]?[0-9]*)?"
+    r"(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?",
+    re.IGNORECASE | re.ASCII,
+)
 
 
 def mask(value):
@@ -148,7 +159,8 @@ def main():
         raise ValueError("The registry action supports Linux and macOS runners")
     if manager not in MANAGERS:
         raise ValueError("package-manager must be npm, pnpm, yarn, bun, pip, uv, or poetry")
-    if version != "latest" and not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+.]?[A-Za-z0-9.-]+)?", version):
+    version_pattern = JS_VERSION if manager in JS_MANAGERS else PYTHON_VERSION
+    if version != "latest" and not version_pattern.fullmatch(version):
         raise ValueError("version must be latest or an explicit package-manager version")
     if manager == "yarn" and version.startswith(("0.", "1.")):
         raise ValueError("Yarn Classic is not supported: it forwards credentials on 307 redirects; use Yarn Berry")

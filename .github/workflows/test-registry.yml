@@ -20,6 +20,7 @@ jobs:
           - {manager: yarn, version: latest}
           - {manager: bun, version: latest}
           - {manager: pip, version: latest}
+          - {manager: pip, version: '25.1'}
           - {manager: uv, version: latest}
           - {manager: poetry, version: latest}
     runs-on: ${{ matrix.os }}

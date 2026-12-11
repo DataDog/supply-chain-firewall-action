@@ -75,6 +75,7 @@ def main(manager, version):
         requests = []
         failures = []
         block = False
+        public_host = "localhost" if manager in ("pip", "uv", "poetry") else "127.0.0.1"
 
         class Registry(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -106,7 +107,7 @@ def main(manager, version):
                 if self.path.endswith(".tgz") or self.path.endswith(".whl"):
                     self.send_response(403 if block else 307)
                     if not block:
-                        self.send_header("Location", f"https://127.0.0.1:{self.server.server_port}/public/{self.path.rsplit('/', 1)[-1]}")
+                        self.send_header("Location", f"https://{public_host}:{public_server.server_port}/public/{self.path.rsplit('/', 1)[-1]}")
                     self.end_headers()
                     return
                 if self.path == f"{BASE}/npm/scfw-fixture":
@@ -135,12 +136,15 @@ def main(manager, version):
                     self.wfile.write(data)
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Registry)
+        # Python clients use DNS names on distinct ports to avoid older pip's
+        # IP-literal TLS issue. JavaScript clients retain cross-host redirects.
+        public_server = ThreadingHTTPServer(("127.0.0.1", 0), Registry)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cert, key)
-        server.socket = context.wrap_socket(server.socket, server_side=True)
         origin = f"https://localhost:{server.server_port}"
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
+        for endpoint in (server, public_server):
+            endpoint.socket = context.wrap_socket(endpoint.socket, server_side=True)
+            threading.Thread(target=endpoint.serve_forever, daemon=True).start()
         try:
             project = directory / "project"
             project.mkdir()
@@ -204,8 +208,9 @@ def main(manager, version):
             assert not any(path.startswith("/public/") for path, _ in requests), requests
             print(f"PASS: {manager} {version} failed installation after the gate blocked the artifact")
         finally:
-            server.shutdown()
-            server.server_close()
+            for endpoint in (server, public_server):
+                endpoint.shutdown()
+                endpoint.server_close()
 
 
 if __name__ == "__main__":
