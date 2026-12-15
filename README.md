@@ -69,6 +69,31 @@ The action wraps an existing uv executable; it does not install uv. The uv wrapp
 
 Selecting uv with an SCFW release older than 4.2.0 fails setup. For `version: latest`, the action checks the downloaded binary's version. uv is opt-in and is not included in the default package-manager list.
 
+### With Yarn Berry, pnpm or Bun (SCFW 4.2.1 or later)
+
+Install the clients before invoking this action, then select them explicitly:
+
+```yaml
+- uses: DataDog/supply-chain-firewall-action@main
+  with:
+    version: '4.2.2'
+    package-managers: yarn,pnpm,bun
+    dd-api-key: ${{ secrets.DD_API_KEY }}
+    dd-app-key: ${{ secrets.DD_APP_KEY }}
+
+- run: yarn install --immutable
+- run: pnpm install --frozen-lockfile
+- run: bun install --frozen-lockfile
+```
+
+Run each install in its own project directory. The action wraps existing clients;
+it does not install them or change project manifests, lockfiles or registry settings.
+The wrappers enable the CLI's invocation-scoped network proxy. Supported client
+versions are Yarn Berry 4.x (also Yarn Classic 1.22+), pnpm 10–12 and Bun 1.2+ (1.x).
+Yarn 2 and 3 are unsupported. These managers are opt-in; the default list is unchanged.
+Packages reused from client caches are outside download inspection, so use empty
+caches when validating inspection coverage.
+
 ### With a cached `SCFW_HOME` directory
 
 Caching `SCFW_HOME` avoids re-fetching verifier data on each run:
@@ -106,7 +131,7 @@ steps:
 | Input | Description | Default |
 |-------|-------------|---------|
 | `version` | The Go-based SCFW release to install. Use `"latest"` or pin to a v4+ release (e.g., `"4.0.0"`). | `latest` |
-| `package-managers` | Comma-separated list of package managers to intercept. Supported: `npm`, `pip`, `poetry`, `uv` (SCFW 4.2.0+; uses proxy mode). | `npm,pip,poetry` |
+| `package-managers` | Comma-separated list of package managers to intercept. Supported: `npm`, `pip`, `poetry`, `uv` (SCFW 4.2.0+), `yarn`, `pnpm`, `bun` (SCFW 4.2.1+). The last four use network proxy mode. | `npm,pip,poetry` |
 | `error-on-block` | Exit with a non-zero code when an installation is blocked, failing the workflow step. | `true` |
 | `dd-api-key` | Datadog API key used for Code Security policy evaluation and reporting. Use `${{ secrets.DD_API_KEY }}`. | Required |
 | `dd-app-key` | Datadog application key used for Code Security policy evaluation and reporting. Use `${{ secrets.DD_APP_KEY }}`. | Required |

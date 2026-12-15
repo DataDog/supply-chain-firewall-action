@@ -177,9 +177,38 @@ else:
         self.assertEqual(invocation["proxy"], "1")
         self.assertEqual(invocation["args"][3:], ["--log-level", "DEBUG", "--", "uv", "sync"])
 
+    def test_new_javascript_managers_require_supported_release(self):
+        for manager in ("yarn", "pnpm", "bun"):
+            for version in ("4.0.0", "4.2.0", "4.2.1-rc.1"):
+                with self.subTest(manager=manager, version=version):
+                    result = self.setup_action(version, managers=manager)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"{manager} requires SCFW 4.2.1 or later", result.stderr)
+                    self.assertFalse(Path(self.env["SCFW_TEST_DOWNLOADS"]).exists())
+            with self.subTest(manager=manager, version="latest"):
+                result = self.setup_action("latest", installed_version="4.2.0", managers=manager)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{manager} requires SCFW 4.2.1 or later", result.stderr)
+                Path(self.env["SCFW_TEST_DOWNLOADS"]).unlink()
+
+    def test_new_javascript_wrappers_enable_proxy_and_forward_arguments_and_exit_status(self):
+        self.assert_success(self.setup_action("4.2.2", managers="yarn,pnpm,bun"))
+        for manager in ("yarn", "pnpm", "bun"):
+            with self.subTest(manager=manager):
+                real = self.write_executable(manager, '#!/bin/bash\nprintf "%s\\n" "$@"\nexit 23\n')
+                result = self.run_wrapper(manager, "install", "a package", SCFW_PROXY_ENABLED="0")
+                self.assertEqual(result.returncode, 23, result.stderr)
+                self.assertEqual(result.stdout, "install\na package\n")
+                invocation = json.loads(Path(self.env["SCFW_TEST_LOG"]).read_text())
+                self.assertEqual(invocation["proxy"], "1")
+                self.assertEqual(invocation["args"], ["run", "--executable", str(real),
+                                                     "--error-on-block", "--", manager,
+                                                     "install", "a package"])
+        self.assertNotIn("SCFW_PROXY_ENABLED", Path(self.env["GITHUB_ENV"]).read_text())
+
     def test_wrappers_skip_symlinked_directories_and_executables(self):
-        managers = ("uv", "npm", "pip", "poetry")
-        self.assert_success(self.setup_action(managers=",".join(managers)))
+        managers = ("uv", "npm", "pip", "poetry", "yarn", "pnpm", "bun")
+        self.assert_success(self.setup_action("4.2.1", managers=",".join(managers)))
         wrappers = Path(self.env["RUNNER_TEMP"]) / "scfw-wrappers"
         alias = self.directory / "wrapper alias"
         alias.symlink_to(wrappers, target_is_directory=True)
