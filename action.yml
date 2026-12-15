@@ -14,8 +14,9 @@ inputs:
   package-managers:
     description: >
       Comma-separated list of package managers whose commands should be inspected.
-      Supported values: pip, npm, poetry, uv. uv requires SCFW 4.2.0 or later
-      and uses proxy mode.
+      Supported values: pip, npm, poetry, uv, yarn, pnpm, bun. uv requires SCFW
+      4.2.0 or later; yarn, pnpm and bun require 4.2.1 or later. These four
+      managers use network proxy mode.
     required: false
     default: 'npm,pip,poetry'
 

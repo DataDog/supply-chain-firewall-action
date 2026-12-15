@@ -1,27 +1,33 @@
 #!/bin/bash
 set -eo pipefail
 
-validate_uv_version() {
+validate_package_manager_versions() {
   local version="$1"
   local major minor patch suffix
-  local pm
+  local pm required_patch required_version
   local -a package_managers
 
   IFS=',' read -ra package_managers <<< "$SCFW_PACKAGE_MANAGERS"
   for pm in "${package_managers[@]}"; do
-    [ "${pm// /}" = "uv" ] || continue
+    pm="${pm// /}"
+    case "$pm" in
+      uv) required_patch=0 ;;
+      yarn|pnpm|bun) required_patch=1 ;;
+      *) continue ;;
+    esac
+    required_version="4.2.$required_patch"
     if [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)([.-][0-9A-Za-z.-]+)?$ ]]; then
       major="${BASH_REMATCH[1]}"
       minor="${BASH_REMATCH[2]}"
       patch="${BASH_REMATCH[3]}"
       suffix="${BASH_REMATCH[4]}"
       if (( 10#$major > 4 || (10#$major == 4 && 10#$minor > 2) ||
-            (10#$major == 4 && 10#$minor == 2 && 10#$patch > 0) )) ||
-         { (( 10#$major == 4 && 10#$minor == 2 && 10#$patch == 0 )) && [ -z "$suffix" ]; }; then
+            (10#$major == 4 && 10#$minor == 2 && 10#$patch > required_patch) )) ||
+         { (( 10#$major == 4 && 10#$minor == 2 && 10#$patch == required_patch )) && [ -z "$suffix" ]; }; then
         continue
       fi
     fi
-    echo "uv requires SCFW 4.2.0 or later; selected version is '$version'" >&2
+    echo "$pm requires SCFW $required_version or later; selected version is '$version'" >&2
     exit 1
   done
 }
@@ -67,13 +73,13 @@ validate_inputs() {
   for pm in "${package_managers[@]}"; do
     pm="${pm// /}"
     case "$pm" in
-      pip|npm|poetry|uv) ;;
+      pip|npm|poetry|uv|yarn|pnpm|bun) ;;
       *) echo "Unsupported package manager: '$pm'" >&2; exit 1 ;;
     esac
   done
 
   if [ "$SCFW_VERSION" != "latest" ]; then
-    validate_uv_version "$SCFW_VERSION"
+    validate_package_manager_versions "$SCFW_VERSION"
   fi
 }
 
@@ -147,7 +153,7 @@ install_scfw() {
 
   installed_version="$("$binary_path" --version)"
   installed_version="${installed_version#scfw version }"
-  validate_uv_version "$installed_version"
+  validate_package_manager_versions "$installed_version"
   echo "$install_dir" >> "$GITHUB_PATH"
   echo "scfw-version=$installed_version" >> "$GITHUB_OUTPUT"
   echo "Supply Chain Firewall installed: $installed_version"
@@ -174,9 +180,9 @@ create_package_manager_wrappers() {
   for pm in "${package_managers[@]}"; do
     pm="${pm// /}"
     proxy_env=""
-    if [ "$pm" = "uv" ]; then
-      proxy_env="SCFW_PROXY_ENABLED=1 "
-    fi
+    case "$pm" in
+      uv|yarn|pnpm|bun) proxy_env="SCFW_PROXY_ENABLED=1 " ;;
+    esac
     sed \
       -e "s|SCFW_PM_NAME|$pm|g" \
       -e "s|SCFW_PROXY_ENV|$proxy_env|g" \
